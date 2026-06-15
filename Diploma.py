@@ -44,16 +44,16 @@ class DamSimulation:
         self.dam_end_m = x_end
         self.dam_depth_m = depth
 
-        self.dam_start_idx = int(x_start / self.dx)
-        self.dam_end_idx = int(x_end / self.dx)
-        self.dam_depth_idx = int(depth / self.dy)
+        self.dam_start_idx = int(round(x_start / self.dx))
+        self.dam_end_idx = int(round(x_end / self.dx))
+        self.dam_depth_idx = int(round(depth / self.dy))
         self.grid[0:self.dam_depth_idx, self.dam_start_idx:self.dam_end_idx] = 0
 
     def add_pile(self, x_pos, pile_len, thickness_m=0.5):
-        ix_start = min(int(x_pos / self.dx), self.Nx)
-        ix_end = min(ix_start + max(1, int(thickness_m / self.dx)), self.Nx)
+        ix_start = min(int(round(x_pos / self.dx)), self.Nx)
+        ix_end = min(ix_start + max(1, int(round(thickness_m / self.dx))), self.Nx)
         iy_start = self.dam_depth_idx
-        iy_end = min(iy_start + int(pile_len / self.dy), self.Ny)
+        iy_end = min(iy_start + int(round(pile_len / self.dy)), self.Ny)
         self.grid[iy_start:iy_end, ix_start:ix_end] = 0
 
     def is_solid(self, x, y):
@@ -195,6 +195,7 @@ class DamSimulation:
 
         self.check_abort()
         tri = Delaunay(self.fem_nodes)
+        print(len(tri.simplices))
 
         def tri_in_solid(p1, p2, p3):
             if self.is_solid(*(p1 + p2 + p3) / 3.0): return True
@@ -311,7 +312,8 @@ class DamSimulation:
             self.H[:, 0] = self.H[:, 1]
             self.H[:, -1] = self.H[:, -2]
 
-            if np.max(np.abs(self.H - H_old)) < 1e-4: break
+            epsilon = 1e-4 * (self.dx / 0.5) ** 2
+            if np.max(np.abs(self.H - H_old)) < epsilon: break
 
     def calculate_velocities(self):
         H_R, H_L = np.roll(self.H, -1, axis=1), np.roll(self.H, 1, axis=1)
@@ -783,6 +785,12 @@ class App:
         ttk.Radiobutton(method_f, text="Скінченні різниці", variable=self.method_var, value="FDM").pack(
             anchor=tk.W)
 
+        prec_f = ttk.LabelFrame(side_panel, text=" Точність дискретизації ", padding="10")
+        prec_f.pack(fill=tk.X, pady=5)
+        self.precision_var = tk.DoubleVar(value=1.0)
+        ttk.Label(prec_f, text="Множник кроку:").pack(side=tk.LEFT)
+        ttk.Entry(prec_f, textvariable=self.precision_var, width=8, justify='right').pack(side=tk.RIGHT)
+
         geom_domain_f = ttk.LabelFrame(side_panel, text=" Геометрія області ", padding="10")
         geom_domain_f.pack(fill=tk.X, pady=5)
         geom_domain_f.columnconfigure(0, weight=1)
@@ -915,6 +923,7 @@ class App:
 
     def reset_defaults(self):
         self.method_var.set("FEM")
+        self.precision_var.set(1.0)
         self.geom_vars['Ширина області (м)'].set(50)
         self.geom_vars['Глибина області (м)'].set(25)
 
@@ -971,6 +980,9 @@ class App:
             ph = {k: v.get() for k, v in self.phys_vars.items()}
             pl = {k: v.get() for k, v in self.poll_vars.items()}
 
+            pmult = self.precision_var.get()
+            if pmult <= 0: pmult = 1.0
+
             self.sim = DamSimulation(gm['Ширина області (м)'], gm['Глибина області (м)'],
                                      ph['Коеф. фільтрації'], ph['Пористість'], ph['Коеф. дифузії'],
                                      abort_check=lambda: self.abort_request)
@@ -991,8 +1003,8 @@ class App:
                     if all(abs(v / st - round(v / st)) < 1e-4 for v in vals): return st
                 return 0.1
 
-            self.sim.dx = get_step(pts_x)
-            self.sim.dy = get_step(pts_y)
+            self.sim.dx = get_step(pts_x) * pmult
+            self.sim.dy = get_step(pts_y) * pmult
 
             p_dur = float('inf') if self.poll_type_var.get() == "continuous" else self.poll_duration_var.get()
 
@@ -1001,7 +1013,7 @@ class App:
                 self.sim.set_dam_geometry(self.sim.dam_start_m, self.sim.dam_end_m, self.sim.dam_depth_m)
                 for _, x, l in self.sim.p_list_data: self.sim.add_pile(x, l)
 
-                self.sim.build_fem_mesh(1.5)
+                self.sim.build_fem_mesh(1.5 * pmult)
                 self.sim.solve_filtration_fem(ph["Напір лівого б'єфу (м)"], ph["Напір правого б'єфу (м)"])
                 self.sim.calculate_velocities()
                 self.sim.pollution_simulation(ph['Період (діб)'], pl['Початок (м)'], pl['Кінець (м)'],
